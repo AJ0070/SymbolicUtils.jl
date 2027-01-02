@@ -882,7 +882,7 @@ function lazy_broadcast_expr(cs::CodegenState{T}, idx::Integer, uses, sources) w
     for a in parts.args
         push!(ex.args, fused_arg_expr(cs, a, uses, sources))
     end
-    return ex
+    return split_nary_broadcast(ex, parts.f isa Int32 ? unwrap_const(cs.ir[parts.f]) : parts.f)
 end
 
 # A non-elementwise argument of a fused tree, with scalars converted to the output's element
@@ -1422,7 +1422,14 @@ function codegen_function!(op::typeof(broadcast), cs::CodegenState{T}, expr::Bas
             return codegen!(cs, expr_idx, Expr(:call, fused_materialize, Expr(:call, Base.Broadcast.broadcasted, Base.literal_pow, ^, base_sym, p)))
         end
     end
-    return codegen_function_no_nanmath!(op, cs, expr, expr_idx)
+    return codegen_elementwise_call!(op, cs, expr_idx)
+end
+
+# A call `op(f, args...)` with `is_elementwise_call(op)`.
+function codegen_elementwise_call!(@nospecialize(op), cs::CodegenState, expr_idx::Integer)
+    args_idxs = Graphs.outneighbors(cs.ir.dependency_graph, expr_idx)
+    call = Expr(:call, op, Any[cs(cs.ir[idx]) for idx in args_idxs]...)
+    return codegen!(cs, expr_idx, split_nary_broadcast(call, unwrap_const(cs.ir[first(args_idxs)])))
 end
 
 function codegen_function!(::typeof(ifelse), cs::CodegenState{T}, expr::BasicSymbolic{T}, expr_idx::Integer) where {T}
@@ -1486,10 +1493,10 @@ end
 end
 
 function codegen_function!(@nospecialize(op), cs::CodegenState{T}, expr::BasicSymbolic{T}, expr_idx::Integer) where {T}
-    # A wrapper of `broadcast` (see `is_elementwise_call`) fuses like `broadcast` itself.
-    if get(cs.rewrites, FUSE_BROADCASTS_KEY, false)::Bool && is_elementwise_call(op)::Bool &&
-            fusable_parts(cs, expr_idx) !== nothing
-        return codegen_fused_root!(cs, expr_idx)
+    # A wrapper of `broadcast` (see `is_elementwise_call`) is generated like `broadcast` itself.
+    if is_elementwise_call(op)::Bool
+        fusable_parts(cs, expr_idx) === nothing || return codegen_fused_root!(cs, expr_idx)
+        return codegen_elementwise_call!(op, cs, expr_idx)
     end
     # Compare against each function since `op in (...)` is dynamic dispatch.
     # Also avoid using `nameof(op)` for the same reason.

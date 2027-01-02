@@ -718,6 +718,23 @@ function function_to_expr(op::typeof(^), O::BasicSymbolic{T}, st) where {T}
     end
 end
 
+"""
+Maximum number of arguments when broadcasting `+` or `*`. With more of them, Julia looks up the
+method for every element at runtime.
+"""
+const NARY_BROADCAST_LIMIT = 32
+
+# `call` is `op(f, args...)`. Long sums and products become nested calls, in the same order.
+function split_nary_broadcast(call::Expr, @nospecialize(f))
+    (length(call.args) > NARY_BROADCAST_LIMIT + 2 && (f === (+) || f === (*))) || return call
+    result = Expr(:call, call.args[1], call.args[2])
+    for arg in Iterators.drop(call.args, 2)
+        length(result.args) == NARY_BROADCAST_LIMIT + 2 && (result = Expr(:call, call.args[1], call.args[2], result))
+        push!(result.args, arg)
+    end
+    return result
+end
+
 function function_to_expr(::typeof(broadcast), O::BasicSymbolic{T}, st) where {T}
     args = arguments(O)
     if use_literal_pow(st.rewrites) && length(args) == 3 && unwrap_const(args[1]) === (^)
@@ -726,7 +743,7 @@ function function_to_expr(::typeof(broadcast), O::BasicSymbolic{T}, st) where {T
             return Expr(:call, fused_materialize, Expr(:call, Base.Broadcast.broadcasted, Base.literal_pow, ^, toexpr(args[2], st), p))
         end
     end
-    return function_to_expr_no_nanmath(broadcast, O, st)
+    return split_nary_broadcast(function_to_expr_no_nanmath(broadcast, O, st), unwrap_const(args[1]))
 end
 
 function function_to_expr(::typeof(ifelse), O, st)

@@ -307,3 +307,20 @@ end
     xv, yv = [0.1, 0.7, 1.3, 2.9], [1.5, -2.0, 3.25, 4.1]
     @test evalwith(ex, (:x => xv, :y => yv)) == xv .^ 3 .+ yv .^ 2
 end
+
+@testset "long sums and products are split" begin
+    longest(x) = 0
+    longest(x::Expr) = max(Meta.isexpr(x, :call) ? length(x.args) - 2 : 0, maximum(longest, x.args; init = 0))
+    @syms xs[1:70, 1:3]
+    values = [1 / (i + 3j) for i in 1:70, j in 1:3]
+    for f in (+, *), n in (32, 33, 70)
+        expr = broadcast(f, [xs[i, 1:3] for i in 1:n]...)
+        for ex in (
+                Code.toexpr(expr), Code.fast_toexpr(expr, Dict{Any, Any}()), Code.fast_toexpr(expr, fused()),
+                Code.fast_toexpr(wrap_broadcasts(expr), Dict{Any, Any}()),
+            )
+            @test longest(ex) <= Code.NARY_BROADCAST_LIMIT
+            @test evalwith(ex, (:xs => values,)) == [foldl(f, values[1:n, j]) for j in 1:3]
+        end
+    end
+end
